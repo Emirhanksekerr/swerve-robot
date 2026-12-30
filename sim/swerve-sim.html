@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="tr"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Swerve Sürüş Simülasyonu</title>
+<meta name="claude:search" content="FRC swerve drive simülasyonu. Robot sahada Xbox 360 kumandası veya klavye ile sürülür, dört modülün açısı ve hızı canlı izlenir.">
+<style>
+:root{--bg:#f5f6f8;--fg:#171a20;--card:#fff;--line:#c9ced8;--acc:#1763d6;color-scheme:light}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#111318;--fg:#eceef2;--card:#1b1e25;--line:#3a404c;--acc:#6aa5ff;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#111318;--fg:#eceef2;--card:#1b1e25;--line:#3a404c;--acc:#6aa5ff;color-scheme:dark}
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px system-ui,sans-serif}
+main{max-width:900px;margin:auto;padding:12px}
+canvas{width:100%;background:var(--card);border:1px solid var(--line);border-radius:8px}
+button{background:var(--card);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:8px 12px;font:inherit}
+button.on{border-color:var(--acc);color:var(--acc)}
+table{width:100%;border-collapse:collapse;margin-top:8px;font-variant-numeric:tabular-nums}
+td,th{border-bottom:1px solid var(--line);padding:4px;text-align:right}
+</style></head><body><main>
+<p id="st">Kumanda için bağla ve bir tuşuna bas.</p>
+<canvas id="c" width="900" height="500" tabindex="0"></canvas>
+<p><button id="slow">Yavaş mod (RB)</button> <button id="lock">Kilit (X)</button> <button id="reset">Robotu ortala</button></p>
+<p>Klavye: W A S D hareket, ← → dönüş, Shift yavaş, X kilit. W her zaman robotun baktığı yöne gider (mavi ok).</p>
+<table><thead><tr><th>Modül</th><th>Açı (°)</th><th>Hız (m/s)</th></tr></thead><tbody id="tb"></tbody></table>
+</main><script>
+const MAX=4.5,MAXW=1.5*Math.PI,SLOW=.35,DB=.08,H=22*.0254/2,DT=.02;
+const mods=[["Ön sol",H,H],["Ön sağ",H,-H],["Arka sol",-H,H],["Arka sağ",-H,-H]].map(([n,x,y])=>({n,x,y,a:0,v:0}));
+let pose={x:8,y:4,h:0},lx=0,ly=0,slowT=false,lockT=false;
+const keys={},$=id=>document.getElementById(id),cv=$("c"),g=cv.getContext("2d");
+addEventListener("keydown",e=>{keys[e.code]=true;if(e.code.startsWith("Arrow"))e.preventDefault()});
+addEventListener("keyup",e=>keys[e.code]=false);
+addEventListener("blur",()=>{for(const k in keys)keys[k]=false});
+$("slow").onclick=()=>{slowT=!slowT;$("slow").classList.toggle("on",slowT)};
+$("lock").onclick=()=>{lockT=!lockT;$("lock").classList.toggle("on",lockT)};
+$("reset").onclick=()=>{pose={x:8,y:4,h:0}};
+const wrap=a=>Math.atan2(Math.sin(a),Math.cos(a));
+const shape=v=>{v=Math.abs(v)<DB?0:Math.sign(v)*(Math.abs(v)-DB)/(1-DB);return Math.sign(v)*v*v};
+const slew=(cur,t)=>cur+Math.max(-3*DT,Math.min(3*DT,t-cur));
+const k=c=>keys[c]?1:0;
+
+function pad(){
+  try{return [...navigator.getGamepads()].find(p=>p&&p.connected)}catch(e){return null}
+}
+function step(){
+  const p=pad();
+  let ax=k("KeyW")-k("KeyS"),ay=k("KeyA")-k("KeyD"),ar=k("ArrowLeft")-k("ArrowRight");
+  let slow=slowT||k("ShiftLeft")||k("ShiftRight"),lock=lockT||k("KeyX");
+  if(p){
+    // Xbox 360: sol çubuk 0/1, sağ çubuk X 2, X=2, RB=5, Start=9
+    ax=ax||-p.axes[1];ay=ay||-p.axes[0];ar=ar||-(p.axes[2]||0);
+    slow=slow||p.buttons[5]?.pressed;lock=lock||p.buttons[2]?.pressed;
+        $("st").textContent="Kumanda bağlı: "+p.id;
+  }else $("st").textContent="Kumanda görünmüyor. Bağlayıp bir tuşuna bas veya klavyeyi kullan.";
+  const sc=slow?SLOW:1;
+  let targets;
+  if(lock){
+    targets=[45,-45,-45,45].map(d=>({a:d*Math.PI/180,v:0}));
+  }else{
+    lx=slew(lx,shape(ax)*sc);ly=slew(ly,shape(ay)*sc);
+    const vx=lx*MAX,vy=ly*MAX,w=shape(ar)*sc*MAXW,rx=vx,ry=vy; // robota göre sürüş
+    targets=mods.map(m=>{const x=rx-w*m.y,y=ry+w*m.x,v=Math.hypot(x,y);return{a:v>1e-4?Math.atan2(y,x):m.a,v}});
+    const top=Math.max(...targets.map(t=>t.v));
+    if(top>MAX)targets.forEach(t=>t.v*=MAX/top);
+  }
+  mods.forEach((m,i)=>{
+    let{a,v}=targets[i],e=wrap(a-m.a);
+    if(Math.abs(e)>Math.PI/2){a=wrap(a+Math.PI);v=-v;e=wrap(a-m.a)}
+    v*=Math.cos(e);
+    m.a=wrap(m.a+Math.max(-25*DT,Math.min(25*DT,e*.3)));
+    m.v+=(v-m.v)*.25;
+  });
+  // Ölçülen tekerlek hızlarından robot hareketi
+  let vx=0,vy=0,w=0,r2=0;
+  mods.forEach(m=>{const x=m.v*Math.cos(m.a),y=m.v*Math.sin(m.a);vx+=x/4;vy+=y/4;w+=m.x*y-m.y*x;r2+=m.x*m.x+m.y*m.y});
+  w/=r2;
+  const h=pose.h+w*DT/2;
+  pose.x=Math.max(.6,Math.min(15.4,pose.x+(vx*Math.cos(h)-vy*Math.sin(h))*DT));
+  pose.y=Math.max(.6,Math.min(7.4,pose.y+(vx*Math.sin(h)+vy*Math.cos(h))*DT));
+  pose.h=wrap(pose.h+w*DT);
+}
+function draw(){
+  const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+  const S=900/16;
+  g.clearRect(0,0,900,500);
+  g.strokeStyle=css("--line");g.lineWidth=1;g.beginPath();
+  for(let i=1;i<16;i++){g.moveTo(i*S,0);g.lineTo(i*S,500)}
+  for(let i=1;i<9;i++){g.moveTo(0,i*S);g.lineTo(900,i*S)}
+  g.stroke();
+  g.save();g.translate(pose.x*S,500-pose.y*(500/8));g.rotate(-pose.h);
+  const Z=130; // robot görünürlük için büyütülmüş
+  g.lineWidth=3;g.strokeStyle=css("--fg");g.strokeRect(-H*Z-12,-H*Z-12,2*H*Z+24,2*H*Z+24);
+  g.fillStyle=css("--acc");g.beginPath();g.moveTo(H*Z+10,0);g.lineTo(H*Z-8,-10);g.lineTo(H*Z-8,10);g.fill();
+  mods.forEach(m=>{
+    g.save();g.translate(m.x*Z,-m.y*Z);g.rotate(-m.a);
+    g.fillStyle=css("--fg");g.fillRect(-11,-5,22,10);
+    g.strokeStyle=css("--acc");g.beginPath();g.moveTo(0,0);g.lineTo(m.v*11,0);g.stroke();
+    g.restore();
+  });
+  g.restore();
+  $("tb").innerHTML=mods.map(m=>`<tr><td>${m.n}</td><td>${(m.a*180/Math.PI).toFixed(0)}</td><td>${m.v.toFixed(2)}</td></tr>`).join("");
+}
+let last=performance.now(),acc=0;
+function loop(t){
+  acc+=Math.min(.1,(t-last)/1000);last=t;
+  while(acc>=DT){step();acc-=DT}
+  draw();requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script></body></html>
